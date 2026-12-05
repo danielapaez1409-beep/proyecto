@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulador: viento para microgeneración eólica</title>
+<style>
+:root{--bg:#0e1c24;--panel:#152a35;--line:#27424f;--ink:#e6f0f1;--mute:#93aab3;--acc:#5ad1c8;--warn:#f2b84b;--bad:#ef7d57}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{padding:16px 16px 8px}
+h1{margin:0 0 4px;font-size:1.3rem;font-weight:650}
+header p{margin:0;color:var(--mute);font-size:.88rem}
+main{display:grid;gap:12px;padding:8px 12px 28px;max-width:1100px;margin:auto}
+@media(min-width:860px){main{grid-template-columns:1.25fr 1fr}.wide{grid-column:1/-1}}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
+h2{margin:0 0 8px;font-size:1rem;font-weight:650}
+#status{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:.85rem}
+.tag{padding:3px 9px;border-radius:99px;border:1px solid var(--acc);color:var(--acc)}
+.tag.demo{border-color:var(--warn);color:var(--warn)}
+button,select,input[type=number],textarea{font:inherit;color:var(--ink);background:#0f212b;border:1px solid var(--line);border-radius:7px;padding:6px 10px}
+button{cursor:pointer}button:hover{border-color:var(--acc)}
+button.on{background:var(--acc);color:#06222a;border-color:var(--acc);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+canvas{width:100%;display:block;border-radius:8px;touch-action:none;background:#0a161d}
+.legend{display:flex;align-items:center;gap:8px;font-size:.78rem;color:var(--mute);margin-top:6px}
+.legend i{flex:1;height:8px;border-radius:4px}
+.ctl{display:grid;grid-template-columns:1fr auto;gap:2px 8px;margin-bottom:8px;font-size:.88rem}
+.ctl output{color:var(--acc);font-variant-numeric:tabular-nums}
+.ctl input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--acc)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.row input[type=number]{width:96px}
+table{width:100%;border-collapse:collapse;font-size:.88rem}
+td{padding:4px 0;border-bottom:1px solid var(--line)}td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.best{color:var(--warn)}
+textarea{width:100%;height:90px;font:12px ui-monospace,monospace}
+details{font-size:.88rem;color:var(--mute)}summary{cursor:pointer;color:var(--ink);font-weight:600}
+details p{margin:6px 0}
+code{color:var(--warn)}
+#msg{font-size:.82rem;color:var(--mute);margin-top:6px}
+</style>
+</head>
+<body>
+<header>
+<h1>Viento para microgeneración eólica</h1>
+<p>Campo vectorial del viento, divergencia y rotacional para elegir dónde poner un aerogenerador pequeño. Toca el mapa para analizar cualquier punto.</p>
+</header>
+<main>
+<section class="wide"><div id="status"></div><div id="msg"></div></section>
+
+<section>
+<h2>Mapa</h2>
+<div class="chips" id="layers"></div>
+<canvas id="map"></canvas>
+<div class="legend"><span id="lmin"></span><i id="lbar"></i><span id="lmax"></span></div>
+<p style="margin:6px 0 0;font-size:.78rem;color:var(--mute)">Flechas: viento a la altura del buje. Círculos: nodos de datos. Estrella: mejor punto. Flecha ámbar: ∇P en el punto elegido.</p>
+</section>
+
+<section>
+<h2>Parámetros</h2>
+<div class="row">
+<select id="preset"></select>
+<input id="lat" type="number" step="0.01" aria-label="Latitud">
+<input id="lon" type="number" step="0.01" aria-label="Longitud">
+</div>
+<div class="row"><button id="load">Descargar datos NASA POWER</button></div>
+<div id="ctls"></div>
+<div class="row"><button id="play">Reproducir meses</button></div>
+</section>
+
+<section>
+<h2>Punto elegido</h2>
+<table id="read"></table>
+<div class="row" style="margin-top:8px"><button id="goBest">Ir al mejor punto</button></div>
+<canvas id="chart" height="150" style="margin-top:6px"></canvas>
+<p id="energy" style="font-size:.82rem;color:var(--mute);margin:6px 0 0"></p>
+</section>
+
+<section>
+<h2>Datos propios (SMN u otros)</h2>
+<p style="margin:0 0 6px;font-size:.85rem;color:var(--mute)">Pega estaciones en CSV: <code>lat,lon,mes,vel_ms,dir_grados</code> (mes opcional, 1–12; velocidad a 10 m; dirección de donde viene el viento). Se interpolan a la malla con ponderación inversa a la distancia.</p>
+<textarea id="csv" placeholder="19.20,-98.90,1,3.1,70&#10;19.40,-99.10,1,2.4,95"></textarea>
+<div class="row" style="margin-top:6px"><button id="useCsv">Usar estos datos</button><button id="dl">Descargar datos actuales (CSV)</button></div>
+</section>
+
+<section class="wide">
+<details>
+<summary>¿Qué calcula el simulador?</summary>
+<p>Viento a la altura del buje h: <code>v(h) = v₁₀·(h/10)^α</code>, con <code>α = ln(v₅₀/v₁₀)/ln 5</code> calculado en cada nodo.</p>
+<p>Componentes del campo: <code>F = (u, v)</code>, con <code>u = −s·sen θ</code>, <code>v = −s·cos θ</code> (θ es de dónde viene el viento).</p>
+<p>Potencia: <code>P(x,y,t) = ½·ρ·Cp·A·v³</code>, nula bajo la velocidad de arranque y limitada a la potencia nominal. t es el mes.</p>
+<p>Gradiente <code>∇P</code>: dirección en que la potencia crece más rápido. Divergencia <code>∂u/∂x + ∂v/∂y</code>: el aire se abre o se junta. Rotacional <code>∂v/∂x − ∂u/∂y</code>: giro del flujo, asociado a turbulencia.</p>
+<p>Puntuación: <code>P/Pmáx − λ·|rot|/|rot|máx − μ·|div|/|div|máx</code>. El mejor punto es el máximo. La malla de NASA POWER es de 0.5° × 0.625° (≈55 × 65 km), así que el resultado es regional: no ve cerros, edificios ni árboles. Sirve para comparar zonas y para aprender el método; antes de instalar nada hace falta medir en sitio.</p>
+</details>
+</section>
+</main>
+
+<script>
+"use strict";
+const NX=5,NY=5,DLAT=0.5,DLON=0.625,N=44,PI=Math.PI;
+const MES=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic','Anual'];
+const KEYS=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC','ANN'];
+const PRESETS=[
+ {n:'Atlautla, Edo. Méx.',lat:19.02,lon:-98.80,alt:2300},
+ {n:'Ciudad de México',lat:19.43,lon:-99.13,alt:2240},
+ {n:'La Ventosa, Oaxaca',lat:16.57,lon:-94.95,alt:50},
+ {n:'Otro (escribe lat/lon)',lat:null,lon:null,alt:null}];
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const $=id=>document.getElementById(id);
+const P={lat:19.02,lon:-98.80,month:12,h:15,D:3,cp:0.35,alt:2300,vin:3,vr:11,lam:0.3,mu:0.3};
+let data=null,source='',F=null,sel={a:22,b:22},layer='P',timer=null;
+
+/* ---------- interpolación bicúbica (Catmull-Rom) ---------- */
+function cr(p0,p1,p2,p3,t){return p1+0.5*t*(p2-p0+t*(2*p0-5*p1+4*p2-p3+t*(3*(p1-p2)+p3-p0)));}
+function interp(A,gx,gy){
+ const i=clamp(Math.floor(gx),0,NX-2),j=clamp(Math.floor(gy),0,NY-2),tx=gx-i,ty=gy-j,r=[];
+ for(let d=-1;d<=2;d++){const row=A[clamp(j+d,0,NY-1)];
+  r.push(cr(row[clamp(i-1,0,NX-1)],row[i],row[i+1],row[clamp(i+2,0,NX-1)],tx));}
+ return cr(r[0],r[1],r[2],r[3],ty);}
+
+/* ---------- física ---------- */
+const rho=()=>1.225*Math.pow(1-2.25577e-5*P.alt,4.2559);
+function power(v){ // kW
+ if(v<P.vin||v>25)return 0;
+ const A=PI*P.D*P.D/4,k=0.5*rho()*P.cp*A/1000;
+ return Math.min(k*v**3,k*P.vr**3);}
+function nodeUV(m){
+ const U=[],V=[];
+ for(let j=0;j<NY;j++){U.push([]);V.push([]);
+  for(let i=0;i<NX;i++){const n=data[j][i];const s10=Math.max(n.s10[m],0.01),s50=Math.max(n.s50[m],0.01);
+   const al=clamp(Math.log(s50/s10)/Math.log(5),0.05,0.5);
+   const s=s10*Math.pow(P.h/10,al),th=n.dir[m]*PI/180;
+   U[j].push(-s*Math.sin(th));V[j].push(-s*Math.cos(th));}}
+ return {U,V};}
+const dxkm=()=>DLON*111.32*Math.cos(P.lat*PI/180),dykm=()=>DLAT*110.57;
+function deriv(f,a,b,dir,h){ // diferencia central con bordes
+ const a0=dir?clamp(a-1,0,N-1):a,a1=dir?clamp(a+1,0,N-1):a;
+ const b0=dir?b:clamp(b-1,0,N-1),b1=dir?b:clamp(b+1,0,N-1);
+ return (f[b1*N+a1]-f[b0*N+a0])/(((dir?a1-a0:b1-b0))*h);}
+
+function compute(){
+ if(!data)return;
+ const {U,V}=nodeUV(P.month),n=N*N;
+ const u=new Float32Array(n),v=new Float32Array(n);
+ for(let b=0;b<N;b++)for(let a=0;a<N;a++){
+  const gx=a*(NX-1)/(N-1),gy=b*(NY-1)/(N-1);
+  u[b*N+a]=interp(U,gx,gy);v[b*N+a]=interp(V,gx,gy);}
+ const hx=(NX-1)*dxkm()*1000/(N-1),hy=(NY-1)*dykm()*1000/(N-1);
+ const sp=new Float32Array(n),pw=new Float32Array(n),dv=new Float32Array(n),rt=new Float32Array(n),sc=new Float32Array(n);
+ for(let i=0;i<n;i++){sp[i]=Math.hypot(u[i],v[i]);pw[i]=power(sp[i])*1000;} // W
+ for(let b=0;b<N;b++)for(let a=0;a<N;a++){
+  dv[b*N+a]=(deriv(u,a,b,1,hx)+deriv(v,a,b,0,hy))*1e5;
+  rt[b*N+a]=(deriv(v,a,b,1,hx)-deriv(u,a,b,0,hy))*1e5;}
+ const mx=x=>Math.max(1e-9,...x.map(Math.abs));
+ const pM=mx(pw),dM=mx(dv),rM=mx(rt);
+ let best=0;
+ for(let i=0;i<n;i++){sc[i]=pw[i]/pM-P.lam*Math.abs(rt[i])/rM-P.mu*Math.abs(dv[i])/dM;if(sc[i]>sc[best])best=i;}
+ F={u,v,sp,pw,dv,rt,sc,hx,hy,best:{a:best%N,b:Math.floor(best/N)}};
+}
+
+/* ---------- datos ---------- */
+function setStatus(){
+ const t={nasa:['NASA POWER · datos reales','tag'],csv:['CSV propio · datos reales del usuario','tag'],demo:['DEMOSTRACIÓN · datos sintéticos, no son reales','tag demo']}[source];
+ $('status').innerHTML='<span class="'+t[1]+'">'+t[0]+'</span><span style="color:var(--mute)">Malla '+NX+'×'+NY+' alrededor de '+P.lat.toFixed(2)+', '+P.lon.toFixed(2)+'</span>';}
+function say(t){$('msg').textContent=t;}
+function demoData(){
+ const d=[];
+ for(let j=0;j<NY;j++){d.push([]);for(let i=0;i<NX;i++){
+  const x=(i-2)/2,y=(j-2)/2,s10=[],s50=[],dir=[];
+  for(let m=0;m<12;m++){const s=3.2+0.9*Math.cos((m-1)/12*2*PI)+0.8*x-0.5*y+0.5*Math.sin(2*x+y);
+   s10.push(s);s50.push(s*1.35);dir.push(80+30*Math.sin(m/12*2*PI)+25*x+20*Math.cos(2*y));}
+  const avg=a=>a.reduce((p,c)=>p+c,0)/12;s10.push(avg(s10));s50.push(avg(s50));dir.push(avg(dir));
+  d[j].push({s10,s50,dir});}}
+ return d;}
+async function getPoint(lat,lon,pars){
+ const url='https://power.larc.nasa.gov/api/temporal/climatology/point?parameters='+pars+'&community=RE&longitude='+lon.toFixed(4)+'&latitude='+lat.toFixed(4)+'&format=JSON';
+ for(let k=0;k<3;k++){
+  const ac=new AbortController(),to=setTimeout(()=>ac.abort(),20000);
+  try{const r=await fetch(url,{signal:ac.signal});clearTimeout(to);
+   if(r.status===429){await new Promise(s=>setTimeout(s,2500*(k+1)));continue;}
+   if(!r.ok)throw new Error('HTTP '+r.status);
+   return (await r.json()).properties.parameter;}
+  catch(e){clearTimeout(to);if(k==2)throw e;await new Promise(s=>setTimeout(s,1200));}}}
+async function loadNasa(){
+ const ck='eolo:'+P.lat+','+P.lon;
+ try{const c=localStorage.getItem(ck);if(c){data=JSON.parse(c);source='nasa';say('Datos de NASA POWER recuperados de la memoria del navegador.');return refresh();}}catch(e){}
+ const jobs=[];for(let j=0;j<NY;j++)for(let i=0;i<NX;i++)jobs.push([i,j]);
+ const d=Array.from({length:NY},()=>Array(NX).fill(null));let done=0,fail=null;
+ say('Descargando NASA POWER… 0/'+jobs.length);
+ const worker=async()=>{while(jobs.length&&!fail){const [i,j]=jobs.shift();
+  try{const lat=P.lat+(j-2)*DLAT,lon=P.lon+(i-2)*DLON;
+   const p=await getPoint(lat,lon,'WS10M,WS50M,WD10M,WD50M');
+   const g=k=>KEYS.map(q=>p[k][q]);const s10=g('WS10M'),s50=g('WS50M'),dir=g('WD50M');
+   if([...s10,...s50,...dir].some(x=>x==null||x<=-900))throw new Error('valores faltantes');
+   d[j][i]={s10,s50,dir};say('Descargando NASA POWER… '+(++done)+'/'+(done+jobs.length));}
+  catch(e){fail=e;}}};
+ await Promise.all([worker(),worker(),worker()]);
+ if(fail){data=demoData();source='demo';
+  say('No se pudo descargar NASA POWER ('+fail.message+'). Se muestran datos de demostración. Abre este archivo en el navegador de tu teléfono o computadora con internet, no dentro de una vista previa, y pulsa «Descargar datos NASA POWER».');}
+ else{data=d;source='nasa';say('Listo: climatología mensual de NASA POWER (WS10M, WS50M, WD50M) en '+NX*NY+' celdas.');
+  try{localStorage.setItem(ck,JSON.stringify(d));}catch(e){}}
+ refresh();}
+function useCsv(){
+ const rows=$('csv').value.split(/\r?\n/).map(l=>l.trim().split(/[,\t;]/).map(Number)).filter(r=>r.length>=4&&r.every(x=>!isNaN(x)));
+ const st=rows.map(r=>r.length>=5?{lat:r[0],lon:r[1],m:r[2]-1,s:r[3],d:r[4]}:{lat:r[0],lon:r[1],m:-1,s:r[2],d:r[3]});
+ if(st.length<2){say('Necesito al menos 2 estaciones con datos numéricos.');return;}
+ P.lat=+(st.reduce((p,c)=>p+c.lat,0)/st.length).toFixed(2);P.lon=+(st.reduce((p,c)=>p+c.lon,0)/st.length).toFixed(2);
+ $('lat').value=P.lat;$('lon').value=P.lon;
+ const d=[];
+ for(let j=0;j<NY;j++){d.push([]);for(let i=0;i<NX;i++){
+  const lat=P.lat+(j-2)*DLAT,lon=P.lon+(i-2)*DLON,s10=[],dir=[];
+  for(let m=0;m<12;m++){let pool=st.filter(q=>q.m===m);if(!pool.length)pool=st.filter(q=>q.m<0);if(!pool.length)pool=st;
+   let W=0,S=0,U=0,V=0;
+   for(const q of pool){const dk=Math.hypot((q.lat-lat)*110.57,(q.lon-lon)*111.32*Math.cos(lat*PI/180)),w=1/(dk*dk+1);
+    W+=w;S+=w*q.s;U+=w*-q.s*Math.sin(q.d*PI/180);V+=w*-q.s*Math.cos(q.d*PI/180);}
+   s10.push(S/W);dir.push((Math.atan2(-U,-V)*180/PI+360)%360);}
+  const avg=a=>a.reduce((p,c)=>p+c,0)/12;s10.push(avg(s10));dir.push(dir.slice(0,12).reduce((p,c)=>p+c,0)/12);
+  d[j].push({s10,s50:s10.map(x=>x*Math.pow(5,1/7)),dir});}}
+ data=d;source='csv';say('Datos propios cargados. Se asumió α = 1/7 para extrapolar de 10 m a la altura del buje.');refresh();}
+function downloadCsv(){
+ let t='lat,lon,mes,ws10_ms,ws50_ms,dir_grados\n';
+ for(let j=0;j<NY;j++)for(let i=0;i<NX;i++)for(let m=0;m<13;m++){const n=data[j][i];
+  t+=[(P.lat+(j-2)*DLAT).toFixed(3),(P.lon+(i-2)*DLON).toFixed(3),KEYS[m],n.s10[m].toFixed(2),n.s50[m].toFixed(2),n.dir[m].toFixed(0)].join(',')+'\n';}
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:'text/csv'}));a.download='viento_nodos.csv';a.click();}
+
+/* ---------- dibujo ---------- */
+const SEQ=[[14,38,58],[30,110,130],[90,200,190],[240,220,120],[250,160,60]];
+const DIV=[[40,90,180],[120,160,210],[40,52,60],[230,170,110],[210,90,40]];
+function cmap(st,t){t=clamp(t,0,1)*(st.length-1);const i=Math.min(st.length-2,Math.floor(t)),f=t-i;return st[i].map((c,k)=>c+(st[i+1][k]-c)*f);}
+const LAYERS={P:{n:'Potencia',u:'W',k:'pw',div:0},S:{n:'Velocidad',u:'m/s',k:'sp',div:0},D:{n:'Divergencia',u:'10⁻⁵ s⁻¹',k:'dv',div:1},R:{n:'Rotacional',u:'10⁻⁵ s⁻¹',k:'rt',div:1},Q:{n:'Puntuación',u:'',k:'sc',div:0}};
+const cv=$('map'),cx=cv.getContext('2d'),off=document.createElement('canvas');off.width=off.height=N;
+function arrow(c,x,y,dx,dy,w){const L=Math.hypot(dx,dy);if(L<1)return;const ux=dx/L,uy=dy/L,hl=Math.min(6,L*0.45);
+ c.lineWidth=w;c.beginPath();c.moveTo(x-dx/2,y-dy/2);c.lineTo(x+dx/2,y+dy/2);c.stroke();
+ c.beginPath();c.moveTo(x+dx/2,y+dy/2);c.lineTo(x+dx/2-hl*(ux+0.5*uy),y+dy/2-hl*(uy-0.5*ux));
+ c.lineTo(x+dx/2-hl*(ux-0.5*uy),y+dy/2-hl*(uy+0.5*ux));c.closePath();c.fill();}
+function draw(){
+ if(!F)return;
+ const W=cv.width=520,H=cv.height=Math.round(520*(NY-1)*dykm()/((NX-1)*dxkm()));
+ const L=LAYERS[layer],arr=F[L.k];let lo=Math.min(...arr),hi=Math.max(...arr);
+ if(L.div){const m=Math.max(Math.abs(lo),Math.abs(hi),1e-9);lo=-m;hi=m;}
+ const im=off.getContext('2d').createImageData(N,N);
+ for(let b=0;b<N;b++)for(let a=0;a<N;a++){const c=cmap(L.div?DIV:SEQ,(arr[b*N+a]-lo)/((hi-lo)||1)),o=((N-1-b)*N+a)*4;
+  im.data[o]=c[0];im.data[o+1]=c[1];im.data[o+2]=c[2];im.data[o+3]=255;}
+ off.getContext('2d').putImageData(im,0,0);cx.imageSmoothingEnabled=true;cx.drawImage(off,0,0,W,H);
+ const px=a=>a/(N-1)*W,py=b=>H-b/(N-1)*H,vmax=Math.max(...F.sp,1e-6);
+ cx.strokeStyle=cx.fillStyle='rgba(255,255,255,.8)';
+ for(let ib=0;ib<8;ib++)for(let ia=0;ia<8;ia++){const a=Math.round((ia+.5)*N/8-.5),b=Math.round((ib+.5)*N/8-.5),i=b*N+a,k=(W/8)*0.85*F.sp[i]/vmax;
+  if(F.sp[i]>0.01)arrow(cx,px(a),py(b),F.u[i]/F.sp[i]*k,-F.v[i]/F.sp[i]*k,1.4);}
+ cx.fillStyle='rgba(10,22,29,.9)';cx.strokeStyle='#fff';cx.lineWidth=1.5;
+ for(let j=0;j<NY;j++)for(let i=0;i<NX;i++){cx.beginPath();cx.arc(i/(NX-1)*W,H-j/(NY-1)*H,4,0,2*PI);cx.fill();cx.stroke();}
+ star(px(F.best.a),py(F.best.b),11);
+ const i=sel.b*N+sel.a,g=grad(sel.a,sel.b);
+ cx.strokeStyle='#fff';cx.lineWidth=2;cx.beginPath();cx.arc(px(sel.a),py(sel.b),8,0,2*PI);cx.stroke();
+ const gm=Math.hypot(g.x,g.y);
+ if(gm>1e-9){cx.strokeStyle=cx.fillStyle='#f2b84b';arrow(cx,px(sel.a)+g.x/gm*24,py(sel.b)-g.y/gm*24,g.x/gm*34,-g.y/gm*34,3);}
+ $('lmin').textContent=lo.toFixed(L.div?2:1);$('lmax').textContent=hi.toFixed(L.div?2:1)+' '+L.u;
+ $('lbar').style.background='linear-gradient(90deg,'+(L.div?DIV:SEQ).map(c=>'rgb('+c+')').join(',')+')';}
+function star(x,y,r){cx.fillStyle='#f2b84b';cx.strokeStyle='#06222a';cx.lineWidth=1.5;cx.beginPath();
+ for(let k=0;k<10;k++){const q=k%2?r*0.45:r,t=-PI/2+k*PI/5;cx.lineTo(x+q*Math.cos(t),y+q*Math.sin(t));}cx.closePath();cx.fill();cx.stroke();}
+function grad(a,b){return {x:deriv(F.pw,a,b,1,F.hx)*1000,y:deriv(F.pw,a,b,0,F.hy)*1000};} // W por km (este, norte)
+
+function readout(){
+ if(!F)return;
+ const i=sel.b*N+sel.a,g=grad(sel.a,sel.b),gx=sel.a*(NX-1)/(N-1),gy=sel.b*(NY-1)/(N-1);
+ const lat=P.lat+(gy-2)*DLAT,lon=P.lon+(gx-2)*DLAT*1.25,bear=(Math.atan2(g.x,g.y)*180/PI+360)%360;
+ const th=(Math.atan2(-F.u[i],-F.v[i])*180/PI+360)%360,bi=F.best.b*N+F.best.a;
+ const bl=P.lat+(F.best.b*(NY-1)/(N-1)-2)*DLAT,bo=P.lon+(F.best.a*(NX-1)/(N-1)-2)*DLON;
+ const R=[['Mes',MES[P.month]],['Latitud, longitud',lat.toFixed(2)+', '+(P.lon+(gx-2)*DLON).toFixed(2)],
+ ['Viento al buje',F.sp[i].toFixed(2)+' m/s desde '+th.toFixed(0)+'°'],['Potencia P',F.pw[i].toFixed(0)+' W'],
+ ['|∇P|',Math.hypot(g.x,g.y).toFixed(1)+' W/km'],['P crece hacia',Math.hypot(g.x,g.y)>1e-6?bear.toFixed(0)+'° (desde el norte)':'sin cambio'],
+ ['Divergencia',F.dv[i].toFixed(2)+' ×10⁻⁵ s⁻¹'],['Rotacional',F.rt[i].toFixed(2)+' ×10⁻⁵ s⁻¹'],['Puntuación',F.sc[i].toFixed(2)]];
+ $('read').innerHTML=R.map(r=>'<tr><td>'+r[0]+'</td><td>'+r[1]+'</td></tr>').join('')+
+ '<tr class="best"><td>★ Mejor punto</td><td>'+bl.toFixed(2)+', '+bo.toFixed(2)+' · '+F.pw[bi].toFixed(0)+' W</td></tr>';
+ chart(gx,gy);}
+function chart(gx,gy){
+ const c=$('chart'),W=c.width=520,H=c.height=150,x=c.getContext('2d'),v=[];
+ for(let m=0;m<12;m++){const {U,V}=nodeUV(m);v.push(power(Math.hypot(interp(U,gx,gy),interp(V,gx,gy)))*1000);}
+ const mx=Math.max(...v,1),bw=W/12;x.clearRect(0,0,W,H);x.font='12px system-ui';x.textAlign='center';
+ v.forEach((p,m)=>{const h=(p/mx)*(H-38);x.fillStyle=m===P.month?'#f2b84b':'#5ad1c8';x.fillRect(m*bw+6,H-20-h,bw-12,h);
+  x.fillStyle='#93aab3';x.fillText(MES[m],m*bw+bw/2,H-6);if(p>0)x.fillText(p.toFixed(0),m*bw+bw/2,H-24-h);});
+ $('energy').textContent='Potencia media mensual (W) en el punto elegido. Energía estimada ≈ '+(v.reduce((p,c)=>p+c*730,0)/1000).toFixed(0)+' kWh/año con medias mensuales (subestima: no incluye las ráfagas, y P crece con v³).';}
+
+function refresh(){setStatus();compute();draw();readout();}
+
+/* ---------- interfaz ---------- */
+const CT=[['month','Mes (t)',0,12,1,v=>MES[v]],['h','Altura del buje',10,50,1,v=>v+' m'],['D','Diámetro del rotor',0.5,10,0.1,v=>v.toFixed(1)+' m'],
+['cp','Coeficiente de potencia Cp',0.15,0.45,0.01,v=>v.toFixed(2)],['alt','Altitud del sitio',0,3500,50,v=>v+' m'],
+['vin','Velocidad de arranque',1,6,0.5,v=>v+' m/s'],['vr','Velocidad nominal',6,16,0.5,v=>v+' m/s'],
+['lam','Peso λ del rotacional',0,1,0.05,v=>v.toFixed(2)],['mu','Peso μ de la divergencia',0,1,0.05,v=>v.toFixed(2)]];
+$('ctls').innerHTML=CT.map(c=>'<div class="ctl"><label for="c_'+c[0]+'">'+c[1]+'</label><output id="o_'+c[0]+'"></output><input type="range" id="c_'+c[0]+'" min="'+c[2]+'" max="'+c[3]+'" step="'+c[4]+'" value="'+P[c[0]]+'"></div>').join('');
+CT.forEach(c=>{const el=$('c_'+c[0]),o=$('o_'+c[0]);const up=()=>{P[c[0]]=+el.value;o.textContent=c[5](P[c[0]]);};up();
+ el.addEventListener('input',()=>{up();if(data){compute();draw();readout();}});});
+$('layers').innerHTML=Object.keys(LAYERS).map(k=>'<button data-k="'+k+'" class="'+(k===layer?'on':'')+'">'+LAYERS[k].n+'</button>').join('');
+$('layers').onclick=e=>{const k=e.target.dataset.k;if(!k)return;layer=k;[...$('layers').children].forEach(b=>b.classList.toggle('on',b.dataset.k===k));draw();};
+$('preset').innerHTML=PRESETS.map((p,i)=>'<option value="'+i+'">'+p.n+'</option>').join('');
+$('lat').value=P.lat;$('lon').value=P.lon;
+$('preset').onchange=()=>{const p=PRESETS[+$('preset').value];if(p.lat==null)return;$('lat').value=p.lat;$('lon').value=p.lon;P.alt=p.alt;
+ $('c_alt').value=p.alt;$('c_alt').dispatchEvent(new Event('input'));};
+$('load').onclick=()=>{P.lat=+$('lat').value;P.lon=+$('lon').value;loadNasa();};
+$('useCsv').onclick=useCsv;$('dl').onclick=()=>data&&downloadCsv();
+$('goBest').onclick=()=>{if(F){sel={...F.best};draw();readout();}};
+function pick(e){if(!F)return;const r=cv.getBoundingClientRect();
+ sel={a:clamp(Math.round((e.clientX-r.left)/r.width*(N-1)),0,N-1),b:clamp(Math.round((1-(e.clientY-r.top)/r.height)*(N-1)),0,N-1)};draw();readout();}
+let down=false;cv.onpointerdown=e=>{down=true;cv.setPointerCapture(e.pointerId);pick(e);};cv.onpointermove=e=>down&&pick(e);cv.onpointerup=()=>down=false;
+$('play').onclick=()=>{if(timer){clearInterval(timer);timer=null;$('play').textContent='Reproducir meses';return;}
+ $('play').textContent='Detener';timer=setInterval(()=>{const el=$('c_month');el.value=(+el.value+1)%12;el.dispatchEvent(new Event('input'));},800);};
+
+/* arranque: intenta NASA POWER; si no hay red, demostración */
+data=demoData();source='demo';refresh();sel={...F.best};refresh();
+loadNasa().then(()=>{sel={...F.best};refresh();});
+</script>
+</body>
+</html>
